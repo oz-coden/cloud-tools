@@ -1,12 +1,13 @@
 """Exercise the two-node matrix on a staged, single-repository deployment."""
 import argparse
 import base64
+import http.client
 import json
 from pathlib import Path
 import re
 import subprocess
 import time
-from urllib.parse import quote
+from urllib.parse import quote, urlencode
 
 if __package__:
     from . import status
@@ -43,17 +44,58 @@ def preflight(repo):
     return info["id"], branch
 
 
+def error_codes(error):
+    """Return structured reasons without echoing raw messages or account details."""
+    if not isinstance(error, dict):
+        return ""
+    codes = [error.get("status")]
+    for key in ("errors", "details"):
+        if isinstance(error.get(key), list):
+            codes.extend(x.get("reason") for x in error[key] if isinstance(x, dict))
+    return " ".join(c for c in codes if isinstance(c, str) and re.fullmatch(r"[A-Za-z0-9_.-]{1,80}", c))
+
+
+def compute_names(project, collection, token):
+    """Read a single zonal inventory. Only request names, never VM metadata."""
+    expected = {"instances": "compute#instanceList", "disks": "compute#diskList"}[collection]
+    query = urlencode({"fields": "kind,items(name),nextPageToken,warning(code)"})
+    path = f"/compute/v1/projects/{project}/zones/{ZONE}/{collection}?{query}"
+    label = f"Cannot verify {collection} in {project}/{ZONE}"
+    conn = http.client.HTTPSConnection("compute.googleapis.com", timeout=30)
+    try:
+        conn.request("GET", path, headers={"Authorization": "Bearer " + token})
+        response = conn.getresponse()
+        try:
+            data = json.load(response)
+        except ValueError:
+            raise SystemExit(f"{label}: HTTP {response.status}, invalid JSON") from None
+    except (OSError, http.client.HTTPException) as exc:
+        raise SystemExit(f"{label}: {type(exc).__name__}") from None
+    finally:
+        conn.close()
+    require(isinstance(data, dict), f"{label}: invalid response")
+    if response.status != 200 or "error" in data:
+        reason = error_codes(data.get("error"))
+        raise SystemExit(f"{label}: HTTP {response.status} {reason}".rstrip())
+    require(data.get("kind") == expected, f"{label}: invalid list type")
+    require(not data.get("nextPageToken"), f"{label}: incomplete listing")
+    rows = data.get("items", [])
+    require(isinstance(rows, list) and all(isinstance(row, dict) and
+            isinstance(row.get("name"), str) and row["name"] for row in rows),
+            f"{label}: malformed items")
+    if "warning" in data:
+        warning = data["warning"]
+        code = warning.get("code") if isinstance(warning, dict) else None
+        if not isinstance(code, str) or not re.fullmatch(r"[A-Z0-9_]{1,80}", code):
+            raise SystemExit(f"{label}: malformed warning")
+        require(code == "NO_RESULTS_ON_PAGE" and not rows, f"{label}: {code}")
+    return [row["name"] for row in rows]
+
+
 def resources(project):
-    found = []
-    for kind in ("instances", "disks"):
-        result = subprocess.run(["gcloud", "compute", kind, "list", "--project=" + project,
-                                 "--zones=" + ZONE, "--format=json(name)", "--quiet"],
-                                capture_output=True, check=True, timeout=45, text=True)
-        require(not re.search(r"WARNING|ERROR", result.stderr, re.I),
-                f"Cannot verify {kind}: check gcloud warnings")
-        found.extend(kind + "/" + row["name"] for row in json.loads(result.stdout)
-                     if row["name"].startswith("sarm-auto-"))
-    return found
+    token = status.read("auth", "print-access-token", "--project=" + project).strip()
+    return [kind + "/" + name for kind in ("instances", "disks")
+            for name in compute_names(project, kind, token) if name.startswith("sarm-auto-")]
 
 
 def configure(project, enabled, cap):
@@ -107,7 +149,8 @@ def smoke(project, repo, apply=False, enable_on_success=False):
     require(not enable_on_success or limit < initial.cap,
             "No slots would remain after testing. Omit --enable-on-success.")
     repo_id, branch = preflight(repo)
-    require(not resources(project), "Runner instances or disks already present")
+    existing = resources(project)
+    require(not existing, f"Runner resources already present: {existing}")
     if not apply:
         print("Preflight passed. Use --apply to dispatch one billable check.")
         return

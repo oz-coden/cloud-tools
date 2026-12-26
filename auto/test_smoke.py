@@ -1,8 +1,10 @@
 import base64
 from dataclasses import replace
 import io
+import json
 import unittest
-from unittest.mock import call, patch
+from unittest.mock import Mock, call, patch
+from urllib.parse import parse_qs, urlsplit
 from auto import smoke as s
 
 REPO = "org/project"
@@ -94,3 +96,62 @@ class SmokeTests(unittest.TestCase):
         with self.assertRaisesRegex(SystemExit, "ledger"):
             s.smoke(PROJECT, REPO, True, True)
         self.assertEqual(self.configure.call_args_list, self.cycle)
+
+
+class InventoryTests(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(patch.object(s.status, "read", return_value="mock-token\n"))
+        self.connect = self.enterContext(patch.object(s.http.client, "HTTPSConnection"))
+        self.conn = self.connect.return_value
+
+    @staticmethod
+    def reply(data, code=200):
+        response = Mock(status=code)
+        response.read.return_value = json.dumps(data).encode()
+        return response
+
+    def test_empty_inventories_are_valid(self):
+        self.conn.getresponse.side_effect = [
+            self.reply({"kind": "compute#instanceList", "warning": {"code": "NO_RESULTS_ON_PAGE"}}),
+            self.reply({"kind": "compute#diskList", "items": []})]
+        self.assertEqual(s.resources(PROJECT), [])
+        self.assertEqual(self.conn.close.call_count, 2)
+        self.connect.assert_called_with("compute.googleapis.com", timeout=30)
+        for request, kind in zip(self.conn.request.call_args_list, ("instances", "disks")):
+            method, url = request.args
+            self.assertEqual(method, "GET")
+            self.assertEqual(urlsplit(url).path, f"/compute/v1/projects/{PROJECT}/zones/{s.ZONE}/{kind}")
+            self.assertEqual(parse_qs(urlsplit(url).query),
+                             {"fields": ["kind,items(name),nextPageToken,warning(code)"]})
+            self.assertEqual(request.kwargs["headers"], {"Authorization": "Bearer mock-token"})
+
+    def test_only_runner_resources_reported(self):
+        self.conn.getresponse.side_effect = [
+            self.reply({"kind": "compute#instanceList", "items": [{"name": "sarm-auto-77-1"}]}),
+            self.reply({"kind": "compute#diskList", "items": [{"name": "other"}, {"name": "sarm-auto-77-2"}]})]
+        self.assertEqual(s.resources(PROJECT), ["instances/sarm-auto-77-1", "disks/sarm-auto-77-2"])
+
+    def test_partial_or_malformed_never_passes(self):
+        for bad in ({"nextPageToken": "page2"}, {"warning": {"code": "UNREACHABLE"}},
+                    {"items": [{}]}, {"items": None}, {"kind": "compute#diskList"},
+                    {"warning": {"code": "NO_RESULTS_ON_PAGE"}, "items": [{"name": "sarm-auto-77-1"}]}):
+            self.conn.getresponse.return_value = self.reply({"kind": "compute#instanceList", **bad})
+            with self.subTest(bad=bad), self.assertRaisesRegex(SystemExit, "Cannot verify instances"):
+                s.resources(PROJECT)
+
+    def test_disk_api_error_identifies_reason(self):
+        self.conn.getresponse.side_effect = [
+            self.reply({"kind": "compute#instanceList"}),
+            self.reply({"error": {"message": "private", "status": "PERMISSION_DENIED",
+                                  "errors": [{"reason": "forbidden"}],
+                                  "details": [{"reason": "BILLING_DISABLED"}]}}, 403)]
+        with self.assertRaisesRegex(SystemExit, "disks.*HTTP 403 PERMISSION_DENIED forbidden BILLING_DISABLED") as exc:
+            s.resources(PROJECT)
+        self.assertNotIn("private", str(exc.exception))
+        self.assertNotIn("mock-token", str(exc.exception))
+
+    def test_failed_network_closes_connection(self):
+        self.conn.getresponse.side_effect = TimeoutError("private")
+        with self.assertRaisesRegex(SystemExit, "instances.*TimeoutError"):
+            s.resources(PROJECT)
+        self.conn.close.assert_called_once()
