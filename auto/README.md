@@ -100,7 +100,7 @@ gcloud run services update sarm --project="$PROJECT" --region=us-central1 --upda
 
 ## テスト
 
-python3 -m unittest test_runner auto.test_guard auto.test_provision と Node.js 24 で node --test auto/test.mjs を実行します。外部APIはモックで検証します。
+python3 -m unittest test_runner auto.test_guard auto.test_provision auto.test_hook と Node.js 24 で node --test auto/test.mjs を実行します。外部APIはモックで検証します。
 
 ## リポジトリ単位の Webhook を使用する場合
 
@@ -112,6 +112,18 @@ python3 auto/configure_hook.py --repository-hook --app-id "$APP_ID" --slug "$APP
 ~~~
 
 APP_SLUG は GitHub App の登録URL末尾の名前です。--apply を省くと設定を書き込みません。初回は作成、再実行時は同一URLで workflow_job のみを購読するフックの署名鍵と設定を更新します。対象リポジトリの Settings → Webhooks で ping の HTTP 204 を確認してください。App の購読が False でも問題ありません。リポジトリの配信に installation が含まれない場合は、App の JWT で対象リポジトリのインストールIDを取得します。
+
+### 既存の配信先を別プロジェクトに移す
+
+新しいコントローラの VM 起動を無効にしたまま、旧環境の削除前に実行します。旧・新の両方で同じ GitHub App と対象リポジトリを使用する場合に限ります。GitHub CLI に対象の管理権限と Webhook の書き込み権限が必要です。
+
+~~~bash
+python3 auto/configure_hook.py --repository-hook --migrate-from "$OLD_PROJECT" \
+  --project "$PROJECT" --app-id "$APP_ID" --slug "$APP_SLUG" \
+  --repo "$TARGET" --key "$PEM" --hook-file "$HOOK_FILE" --apply
+~~~
+
+--apply を外すと変更せずに確認します。新環境に署名付き ping を送り、旧・新サービスの既知の URL に一致する有効な workflow_job 専用フックが1件のときだけ、同じ ID の URL と署名鍵を更新します。移行時の新規登録は行いません。GitHub からの ping は Recent Deliveries で応答 204 を確認してください。配信元の切り替えだけでは VM は起動しません。
 
 ## Node.js の並列チェック
 

@@ -31,7 +31,7 @@ def check(project):
     period = now.astimezone(ZoneInfo("America/Los_Angeles")).strftime("%Y-%m")
     month = now.astimezone(ZoneInfo("Asia/Tokyo")).strftime("%Y-%m")
     def objects(bucket):
-        return set(read("storage","ls","--recursive","gs://"+bucket+"/",
+        return set(read("storage","objects","list","--uri","gs://"+bucket,
                         "--project="+project).splitlines())
     ledger = cfg["LEDGER_BUCKET"]
     cap = int(cfg["MONTHLY_STARTS"])
