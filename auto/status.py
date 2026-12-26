@@ -1,9 +1,11 @@
 """Read-only deployment checks. Never print Cloud Run environment or secret values."""
 import datetime as dt
+import http.client
 import json
 import os
 import re
 import subprocess
+from urllib.parse import urlencode
 from zoneinfo import ZoneInfo
 
 
@@ -11,16 +13,36 @@ def read(*args):
     return subprocess.check_output(["gcloud", *args, "--quiet"], text=True)
 
 
-def check(project):
+def object_names(bucket, prefix, token):
+    """List one month, including nested names and empty ledgers."""
+    query = urlencode({"prefix": prefix, "fields": "items(name),nextPageToken"})
+    conn = http.client.HTTPSConnection("storage.googleapis.com", timeout=20)
+    try:
+        conn.request("GET", f"/storage/v1/b/{bucket}/o?{query}",
+                     headers={"Authorization": "Bearer " + token})
+        response = conn.getresponse()
+        if response.status != 200:
+            raise SystemExit(f"Cannot list {bucket} (HTTP {response.status})")
+        data = json.load(response)
+    finally:
+        conn.close()
+    # As in the controller, never infer remaining slots from a partial page.
+    if data.get("nextPageToken"):
+        raise SystemExit(f"Incomplete listing for {bucket}")
+    return {obj["name"] for obj in data.get("items", [])}
+
+
+def check(project, *, now=None):
     if not re.fullmatch(r"[a-z][a-z0-9-]{4,28}[a-z0-9]", project):
         raise SystemExit("Invalid PROJECT")
-    now = dt.datetime.now(dt.timezone.utc)
+    now = now or dt.datetime.now(dt.timezone.utc)
     number = read("projects", "describe", project, "--format=value(projectNumber)").strip()
     svc = json.loads(read("run", "services", "describe", "sarm", "--region=us-central1",
                           "--project="+project, "--format=json"))
     cfg = {v["name"]:v.get("value") for v in svc["spec"]["template"]["spec"]["containers"][0]["env"]}
     print("Project:", project, "Enabled:", cfg.get("ENABLED"), "Deadline:", cfg.get("STOP_AT"))
-    if (cfg.get("PROJECT") != project or cfg.get("SERVICE_URL") != svc["status"]["url"]
+    if (not re.fullmatch(r"[0-9]+", number)
+            or cfg.get("PROJECT") != project or cfg.get("SERVICE_URL") != svc["status"]["url"]
             or cfg.get("LEDGER_BUCKET") != "sarm-ledger-"+number
             or cfg.get("GUARD_BUCKET") != "sarm-guard-"+number
             or not re.fullmatch(r"[1-9][0-9]{0,2}",cfg.get("MONTHLY_STARTS",""))
@@ -30,26 +52,30 @@ def check(project):
         raise SystemExit("Provisioning window closed")
     period = now.astimezone(ZoneInfo("America/Los_Angeles")).strftime("%Y-%m")
     month = now.astimezone(ZoneInfo("Asia/Tokyo")).strftime("%Y-%m")
-    def objects(bucket):
-        return set(read("storage","objects","list","--uri","gs://"+bucket,
-                        "--project="+project).splitlines())
+    token = read("auth", "print-access-token", "--project="+project).strip()
     ledger = cfg["LEDGER_BUCKET"]
     cap = int(cfg["MONTHLY_STARTS"])
-    used = objects(ledger)
-    slots = sum(f"gs://{ledger}/{month}/{i}" in used for i in range(1,cap+1))
+    used = object_names(ledger, month + "/", token)
+    slots = sum(f"{month}/{i}" in used for i in range(1,cap+1))
     print("Launch slots used (JST):",slots,"/",cap)
     if slots >= cap:
         raise SystemExit("Monthly slots exhausted")
     guard = cfg["GUARD_BUCKET"]
-    prefix = f"gs://{guard}/{cfg['BUDGET_ID']}/{period}/"
-    keys = objects(guard)
+    prefix = f"{cfg['BUDGET_ID']}/{period}/"
+    keys = object_names(guard, prefix, token)
     if prefix+"stop" in keys:
         raise SystemExit("Budget stop")
     if prefix+"latest" not in keys:
-        raise SystemExit("Waiting for a billing notification")
-    pulse = json.loads(read("storage","cat",prefix+"latest","--project="+project))
-    instant = dt.datetime.fromtimestamp(pulse["published"]/1000,ZoneInfo("America/Los_Angeles"))
-    if instant.strftime("%Y-%m") != period or not -60 <= (now-instant).total_seconds() <= 86400:
+        raise SystemExit(f"No billing notification stored for {period} (Pacific time)")
+    pulse = json.loads(read("storage", "cat", f"gs://{guard}/{prefix}latest", "--project="+project))
+    published = pulse.get("published") if isinstance(pulse, dict) else None
+    if type(published) is not int or published <= 0:
+        raise SystemExit("Invalid notification timestamp")
+    if not -60_000 <= now.timestamp()*1000 - published <= 86_400_000:
+        raise SystemExit("Stale notification")
+    instant = dt.datetime.fromtimestamp(published/1000, ZoneInfo("America/Los_Angeles"))
+    print("Budget signal published (JST):", instant.astimezone(ZoneInfo("Asia/Tokyo")).isoformat())
+    if instant.strftime("%Y-%m") != period:
         raise SystemExit("Stale notification")
     print("Budget signal current. No changes made.")
 
