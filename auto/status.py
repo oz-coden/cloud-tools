@@ -1,5 +1,6 @@
 """Read-only deployment checks. Never print Cloud Run environment or secret values."""
 import datetime as dt
+from dataclasses import dataclass
 import http.client
 import json
 import os
@@ -7,6 +8,17 @@ import re
 import subprocess
 from urllib.parse import urlencode
 from zoneinfo import ZoneInfo
+
+
+@dataclass(frozen=True)
+class Deployment:
+    target: str
+    enabled: str
+    zone: str
+    concurrency: str
+    month: str
+    used: int
+    cap: int
 
 
 def read(*args):
@@ -32,7 +44,7 @@ def object_names(bucket, prefix, token):
     return {obj["name"] for obj in data.get("items", [])}
 
 
-def check(project, *, now=None):
+def check(project, *, now=None, require_free_slot=True):
     if not re.fullmatch(r"[a-z][a-z0-9-]{4,28}[a-z0-9]", project):
         raise SystemExit("Invalid PROJECT")
     now = now or dt.datetime.now(dt.timezone.utc)
@@ -58,7 +70,7 @@ def check(project, *, now=None):
     used = object_names(ledger, month + "/", token)
     slots = sum(f"{month}/{i}" in used for i in range(1,cap+1))
     print("Launch slots used (JST):",slots,"/",cap)
-    if slots >= cap:
+    if slots >= cap and require_free_slot:
         raise SystemExit("Monthly slots exhausted")
     guard = cfg["GUARD_BUCKET"]
     prefix = f"{cfg['BUDGET_ID']}/{period}/"
@@ -78,6 +90,8 @@ def check(project, *, now=None):
     if instant.strftime("%Y-%m") != period:
         raise SystemExit("Stale notification")
     print("Budget signal current. No changes made.")
+    return Deployment(cfg.get("TARGET", ""), cfg.get("ENABLED", ""), cfg.get("ZONE", ""),
+                      cfg.get("MAX_RUNNERS", ""), month, slots, cap)
 
 
 if __name__ == "__main__":

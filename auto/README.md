@@ -74,6 +74,28 @@ Python 3.11 以上で `python3 auto/status.py` を実行します。gcloud の�
 
 GitHub App の設定で Webhook を有効にし、表示された /github で終わる URL と HOOK_FILE の中身を Secret に指定します。秘密はローカルでのみ確認し、画面共有やチャットに出さないでください。Subscribe to events で Workflow job を選び保存します。Advanced の Recent Deliveries で ping の 204 を確認します。ping は署名の確認だけで、実際の起動を保証しません。
 
+### 2台構成の試験と有効化
+
+単一の非公開リポジトリで Node.js 24・26 を試す場合は、VM 起動を無効にしたまま、後述の runner-check.yml と Webhook を準備します。GitHub CLI には対象の Actions を実行できる権限が必要です。MAX_RUNNERS=2、us-central1-a、既定ブランチのワークフローが配布ファイルと一致する構成が対象です。試験中は別のジョブの起動や設定の変更を避けてください。
+
+~~~bash
+python3 auto/smoke.py --project "$PROJECT" --repo "$TARGET"
+python3 auto/smoke.py --project "$PROJECT" --repo "$TARGET" --apply --enable-on-success
+~~~
+
+1行目は読み取り専用です。2行目は同じ事前確認の後、月間上限を使用済み枠数に2を加えた値に一時変更し、実際にワークフローを1回実行します。VM 等の料金が発生し、使った枠は戻りません。起動枠は日本時間の月替わりにリセットされるため、月をまたぐ試験は避けてください。
+
+GitHub が返した実行 ID で監視し、約7分後も割り当て待ちの場合、または約22分で完了しない場合は当該実行のキャンセルを要求します。監視終了時に新規起動を無効にし、月間上限を元に戻します。両ジョブの成功、ランナー名、対象ゾーンの sarm-auto- で始まる VM とディスクの消滅、当月の2枠消費と予算通知を確認します。通常運用に移るには試験後も空き枠が必要です。--enable-on-success を省くと成功後も無効のままです。
+
+接続切断や更新失敗時は設定が残ることがあります。再実行前に GitHub Actions、VM、ディスク、起動台帳を確認し、必要に応じて次のコマンドで無効化と元の月間上限の復元を行います。MONTHLY_STARTS には試験開始時に表示された Original cap の値を設定してください。
+
+~~~bash
+gcloud run services update sarm --project="$PROJECT" --region=us-central1 \
+  --update-env-vars="ENABLED=false,MONTHLY_STARTS=${MONTHLY_STARTS:?}"
+~~~
+
+### 手動での有効化
+
 設定を確認した後に、以下でVM作成を許可します。期限は起動の許可期限で、残り30分以内には新規作成しません。
 
 ~~~bash
@@ -104,7 +126,7 @@ gcloud run services update sarm --project="$PROJECT" --region=us-central1 --upda
 
 ## テスト
 
-python3 -m unittest test_runner auto.test_guard auto.test_provision auto.test_hook と Node.js 24 で node --test auto/test.mjs を実行します。外部APIはモックで検証します。
+python3 -m unittest test_runner auto.test_guard auto.test_provision auto.test_hook auto.test_smoke と Node.js 24 で node --test auto/test.mjs を実行します。外部APIはモックで検証します。
 
 ## リポジトリ単位の Webhook を使用する場合
 
