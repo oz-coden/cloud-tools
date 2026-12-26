@@ -16,4 +16,4 @@ if dt.datetime.fromisoformat(cfg["STOP_AT"]) <= dt.datetime.now(dt.timezone.utc)
     sys.exit("Provisioning window closed")
 print("Target:", cfg["TARGET"], "Enabled:", cfg.get("ENABLED"), "Deadline:", cfg["STOP_AT"])'
 cp Dockerfile service.mjs ../boot.sh "$tmp/"
-gc run deploy sarm --source="$tmp" --update-env-vars=MAX_RUNNERS=2 --quiet
+gc run deploy sarm --source="$tmp" --update-env-vars=ENABLED=false --quiet

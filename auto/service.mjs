@@ -77,16 +77,17 @@ async function github(t) {
   return (path, method, body) => request(base + '/repos/' + t.target + path, token, method, body)
 }
 
-export function machine(name, zone, config, script) {
+export function machine(name, zone, config, script, type=env.RUNNER_TYPE ?? 'e2-standard-2') {
+  if (!['e2-standard-2','e2-standard-4'].includes(type)) throw Error('Invalid runner type')
   return {
-    name, machineType:'zones/' + zone + '/machineTypes/e2-standard-4',
+    name, machineType:'zones/' + zone + '/machineTypes/' + type,
     labels:{purpose:'sarm-auto'}, serviceAccounts:[],
     scheduling:{automaticRestart:false, maxRunDuration:{seconds:'1800'}, instanceTerminationAction:'DELETE'},
     disks:[{boot:true, autoDelete:true, initializeParams:{
       diskSizeGb:'30', diskType:'zones/' + zone + '/diskTypes/pd-balanced',
       sourceImage:'projects/ubuntu-os-cloud/global/images/family/ubuntu-2404-lts-amd64'}}],
     networkInterfaces:[{network:'global/networks/default',accessConfigs:[{type:'ONE_TO_ONE_NAT',name:'External NAT'}]}],
-    metadata:{items:[{key:'jit',value:config},{key:'startup-script',value:script}]}
+    metadata:{items:[{key:'block-project-ssh-keys',value:'TRUE'},{key:'jit',value:config},{key:'startup-script',value:script}]}
   }
 }
 
@@ -125,9 +126,28 @@ export async function notifyStart(name, url=env.DISCORD_WEBHOOK_URL, send=fetch)
   return 'notification-failed'
 }
 
+// The budget period follows Cloud Billing (Pacific time), independently of the JST slot limit.
+export function billingMonth(now) {
+  const parts = new Intl.DateTimeFormat('en-US',{timeZone:'America/Los_Angeles',
+    year:'numeric',month:'2-digit'}).formatToParts(now)
+  const part = type => parts.find(p=>p.type===type).value
+  return part('year')+'-'+part('month')
+}
+
+export async function budgetOpen(token,bucket,id,now=Date.now(),api=request) {
+  if (!/^sarm-guard-[0-9]+$/.test(bucket || '') || !/^[a-zA-Z0-9-]+$/.test(id || '')) return false
+  const base = 'https://storage.googleapis.com/storage/v1/b/'+bucket+'/o/'
+  const prefix = id+'/'+billingMonth(now)+'/'
+  const read = key => api(base+encodeURIComponent(prefix+key)+'?alt=media',token,'GET',undefined,[404])
+  const pulse = await read('latest')
+  if (!numeric(pulse?.published) || pulse.published > now+60000 ||
+      now-pulse.published > 24*3600000 || billingMonth(pulse.published)!==billingMonth(now)) return false
+  return (await read('stop')) === null
+}
+
 // Immutable numbered slots. A failed launch still consumes a slot.
 export async function reserve(token, bucket, cap, name, now=Date.now(), api=request) {
-  if (!bucket && !cap) return true
+  if (!bucket || !cap) throw Error('Missing launch budget')
   if (!/^[a-z0-9-]{3,63}$/.test(bucket || '') || !/^[1-9][0-9]{0,2}$/.test(cap || ''))
     throw Error('Invalid launch budget')
   const prefix = new Date(now + 9*3600000).toISOString().slice(0,7) + '/'
@@ -162,15 +182,18 @@ export async function processJob(t, gh, gce, getScript, enabled, notify=notifySt
     await gce(path, 'DELETE', undefined, [404])
     return 'delete-requested'
   }
-  if (!enabled || job.status !== 'queued') return 'skipped'
+  if (t.action !== 'queued' || !enabled || job.status !== 'queued') return 'skipped'
   const [repo,run] = await Promise.all([gh(''), gh('/actions/runs/' + t.runId)])
   const head = await gh('/commits/' + encodeURIComponent(repo.default_branch))
   if (!allowed(t,repo,run,job,head.sha)) return 'rejected'
   const active = await gce('/instances?filter=' + encodeURIComponent('labels.purpose = sarm-auto'))
+  if (active.nextPageToken || active.warning && active.warning.code !== 'NO_RESULTS_ON_PAGE')
+    throw Error('Incomplete instance list')
   if (active.items?.some(vm => vm.name === name)) return 'duplicate'
   if (![1,2].includes(limit) || (active.items?.length ?? 0) >= limit) throw Error('Runner slot busy')
   const script = await getScript()
-  if ((await gh('/actions/jobs/' + t.jobId)).status !== 'queued') return 'skipped'
+  const current = await gh('/actions/jobs/' + t.jobId)
+  if (!allowed(t,repo,run,current,head.sha)) return 'skipped'
   if (!await guard(name)) return 'launch-limit'
   const jit = await gh('/actions/runners/generate-jitconfig','POST',{
     name,runner_group_id:1,work_folder:'_work',labels:['self-hosted','linux','x64',policy(job,run).label]})
@@ -211,14 +234,20 @@ export async function handle(req) {
   const t = JSON.parse(data)
   // Tasks signed by a single-target deployment can finish after an upgrade.
   t.target ??= env.TARGET
-  if (!listed(env.TARGET,t.target)) return 204
+  if (!listed(env.TARGET,t.target) || !numeric(t.timestamp) || t.timestamp > Date.now()+60000 ||
+      !numeric(t.jobId) || !numeric(t.runId) || !numeric(t.repoId)) return 204
   if (Date.now()-t.timestamp > 1800000) return 204
   const token = await googleToken()
   const root = 'https://compute.googleapis.com/compute/v1/projects/'+env.PROJECT+'/zones/'+env.ZONE
   const gce = (path,...args) => request(root+path,token,...args)
   const until = Date.parse(env.STOP_AT)
   const enabled = env.ENABLED === 'true' && Date.now()+1800000 < until
+  if (t.action === 'queued' && !enabled) return 204
   const guard = async name => {
+    if (!await budgetOpen(token,env.GUARD_BUCKET,env.BUDGET_ID)) {
+      console.warn('budget-blocked')
+      return false
+    }
     if (!await reserve(token,env.LEDGER_BUCKET,env.MONTHLY_STARTS,name)) return false
     await Promise.all([180,600,1200].map(delay=>enqueue({...t,action:'recheck'},delay)))
     return Date.now()+1800000 < until

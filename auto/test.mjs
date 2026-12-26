@@ -155,3 +155,41 @@ test('no JIT registration or creation when denied; no reservation for duplicate 
   assert.deepEqual(await trial({guard,active:[{name:'sarm-auto-2-4'}]}),[])
   assert.equal(calls,1)
 })
+
+import {budgetOpen,billingMonth,machine} from './service.mjs'
+test('missing ledger never authorizes a launch',async()=>{
+  await assert.rejects(reserve('t',undefined,undefined,'vm'),/Missing/)
+})
+test('budget heartbeat expires and cannot override the stop flag',async()=>{
+  const now=Date.parse('2026-12-20T18:00:00Z')
+  const check=(published,stop=null)=>budgetOpen('token','sarm-guard-123','id',now,
+    async url=>{
+      assert(url.includes('id%2F2026-12%2F'))
+      return url.includes('latest') ? published && {published} : stop
+    })
+  assert(await check(now))
+  for(const bad of [null,now-86400001,now+60001,'0']) assert(!await check(bad))
+  assert(!await check(now,{stop:true}))
+  assert(!await budgetOpen('token',undefined,undefined))
+  await assert.rejects(budgetOpen('t','sarm-guard-1','id',now,async()=>{throw Error('offline')}))
+})
+test('billing period follows Pacific DST',()=>{
+  for (const boundary of ['2027-01-01T08:00:00Z','2027-07-01T07:00:00Z']) {
+    const now=Date.parse(boundary)
+    assert.notEqual(billingMonth(now-1),billingMonth(now))
+    assert.equal(billingMonth(now),boundary.slice(0,7))
+  }
+})
+test('bounded VM choices and no inherited project SSH keys',()=>{
+  for (const type of ['e2-standard-2','e2-standard-4']) {
+    const vm=machine('test','zone','config','script',type)
+    assert(vm.machineType.endsWith('/'+type))
+    assert(vm.metadata.items.some(i=>i.key==='block-project-ssh-keys' && i.value==='TRUE'))
+  }
+  assert.throws(()=>machine('test','zone','x','y','g2-standard-8'))
+})
+test('unknown tasks and incomplete instance lists never provision',async()=>{
+  assert.deepEqual(await trial({task:{...t,action:'unknown'}}),[])
+  await assert.rejects(processJob(t,async path=>!path?repo:path.includes('commits')?{sha:'abc'}:
+    path.includes('runs')?run:job,async()=>({nextPageToken:'more'}),async()=>'',true),/Incomplete/)
+})

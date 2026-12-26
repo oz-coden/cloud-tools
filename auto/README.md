@@ -22,7 +22,7 @@ Cloud Shell に秘密鍵をアップロードし、リポジトリ外の場所�
 ~~~bash
 export PROJECT=your-project-id TARGET=owner/private-repository
 export APP_ID=123456 PEM="$HOME/your-app.pem"
-export STOP_AT="$(date -u -d '+2 hours' +%FT%TZ)"
+export STOP_AT="$(date -u -d '+30 days' +%FT%TZ)"
 export HOOK_FILE="$HOME/.sarm-hook"
 umask 077
 chmod 600 "$PEM"
@@ -32,6 +32,24 @@ bash auto/deploy.sh
 
 API、サービスアカウント、IAM、Secret Manager、Cloud Tasks、Cloud Run を設定します。ソースビルドに送るファイルは Dockerfile、service.mjs、boot.sh のみです。既存鍵は再配備時に上書きしません。ランナー起動は毎回無効で配備されます。ビルド、イメージ保管、秘密情報、ログ、HTTPリクエストなどに料金が生じ得ます。
 
+## 月額運用の準備
+
+既定の自動起動VMは e2-standard-2 です。必要な場合だけ配備時に RUNNER_TYPE=e2-standard-4 を指定します。単発版 runner.py は以下の制限を経由しないため、同じ環境では使わないでください。
+
+Runner 専用の新規プロジェクトを PROJECT、別の予算管理プロジェクトを GUARD に指定します。両方に同じ円建て請求先が必要です。旧環境の課金を再開する必要はありません。移行時は GitHub 側で旧配信先を停止し、旧プロジェクトの削除前に鍵、対象リポジトリ、未回収データを確認します。旧 Guard の停止期限や請求解除権限を新プロジェクトに移さないでください。
+
+~~~bash
+export GUARD=your-guard-project
+export MONTHLY_STARTS=20 LIMIT_JPY=900
+bash auto/budget.sh && bash auto/guard.sh
+~~~
+
+guard.sh は Guard 側に専用トピック、非公開バケット、受信用関数、実行アカウントを作ります。請求先には Runner プロジェクトだけを対象にクレジット控除前の月次予算を作成します。同名予算は範囲・通知先・金額を照合し、不一致なら停止します。Guard 自体の費用や他プロジェクトは含みません。例の900円は通知基準で、請求の上限ではありません。予算情報の反映は遅れるため、月間起動枠とVMの期限も併用します。
+
+予算通知を受けると、米国太平洋時間の予算月ごとに latest を保存し、閾値以上なら stop を記録します。新規起動には当月の24時間以内の通知が必要です。初回通知前、月替わり直後、通知停止中、当月の停止記録がある場合は新しいVMを作りません。既存VMの終了処理は続行します。停止後に低い金額が届いても当月は再開しません。予算超過時も請求リンクは維持され、保管料などは残ります。
+
+初回配信を待ち、Python 3.11 以上で python3 auto/status.py を実行します。実行者の権限で設定・残枠・予算通知を読みます。実行サービスアカウントの権限や起動成功は別途 pilot で確認します。
+
 ## 接続と起動
 
 GitHub App の設定で Webhook を有効にし、表示された /github で終わる URL と HOOK_FILE の中身を Secret に指定します。秘密はローカルでのみ確認し、画面共有やチャットに出さないでください。Subscribe to events で Workflow job を選び保存します。Advanced の Recent Deliveries で ping の 204 を確認します。ping は署名の確認だけで、実際の起動を保証しません。
@@ -39,7 +57,7 @@ GitHub App の設定で Webhook を有効にし、表示された /github で終
 設定を確認した後に、以下でVM作成を許可します。期限は起動の許可期限で、残り30分以内には新規作成しません。
 
 ~~~bash
-gcloud run services update sarm --project="$PROJECT" --region=us-central1 --update-env-vars=ENABLED=true
+python3 auto/status.py && gcloud run services update sarm --project="$PROJECT" --region=us-central1 --update-env-vars=ENABLED=true
 ~~~
 
 対象リポジトリで Runner pilot を既定ブランチから1回実行します。Cloud Run のログ、GitHub Actions のランナー名、ジョブ完了後のVM・ディスク消滅を照合してください。ログの create-requested は作成要求の受理のみを意味します。在庫切れ等の非同期エラーは Compute Engine のオペレーションで確認します。ジョブが開始しない場合はキャンセルし、オフラインの登録と残存リソースを確認してください。GitHubからの配信失敗は Advanced から再送できます。キュー再試行は有限です。
@@ -66,7 +84,7 @@ gcloud run services update sarm --project="$PROJECT" --region=us-central1 --upda
 
 ## テスト
 
-Node.js 24 で node --test auto/test.mjs を実行します。外部APIはモックで検証します。
+python3 -m unittest test_runner auto.test_guard と Node.js 24 で node --test auto/test.mjs を実行します。外部APIはモックで検証します。
 
 ## リポジトリ単位の Webhook を使用する場合
 
@@ -83,7 +101,7 @@ APP_SLUG は GitHub App の登録URL末尾の名前です。--apply を省くと
 
 信頼する非公開 npm プロジェクトだけで使用します。既定ブランチの .github/workflows/runner-check.yml にルートの runner-check.yml を配置します。npm ci と npm run check が実際に動きます。依存関係を含む任意のビルドコードがVMにアクセスできる点に注意してください。外部PRには使わないでください。
 
-既存の単一リポジトリ版は、実行中のジョブがないときに PROJECT を指定して bash auto/upgrade.sh で更新できます。既存の有効化状態、期限、秘密参照を引き継ぎ、同時起動目標を2台にします。対象の Actions から Runner check を既定ブランチで1回手動実行します。Node 24 と26で個別のラベルと別のVMが使用されます。最大稼働時間は各30分です。待機ジョブが多い場合は再試行切れが起こり得ます。終了後は両VMとディスクの削除を確認してください。
+既存の単一リポジトリ版は、実行中のジョブがないときに PROJECT を指定して bash auto/upgrade.sh で更新できます。期限、秘密参照、並列数は維持し、新規起動は無効になります。月間台帳と予算通知を確認してから再度有効化してください。対象の Actions から Runner check を既定ブランチで1回手動実行します。Node 24 と26で個別のラベルと別のVMが使用されます。最大稼働時間は各30分です。待機ジョブが多い場合は再試行切れが起こり得ます。終了後は両VMとディスクの削除を確認してください。
 
 新規配備では MAX_RUNNERS=2 が任意指定です。複数リポジトリを許可する場合は TARGET='owner/one;owner/two' と指定します。GitHub App を各対象にインストールし、リポジトリ方式の場合は configure_hook.py の --repo に1件ずつ渡してください。全対象で同じ管理者、鍵、ネットワーク、起動枠を共有するため、信頼境界が異なる組織では配備を分けてください。対象を除外する前にジョブを終了させます。
 
@@ -91,7 +109,7 @@ APP_SLUG は GitHub App の登録URL末尾の名前です。--apply を省くと
 
 現行版への更新には bash auto/upgrade.sh を使用します。更新後の新しいVM作成要求では3分、10分、20分後に再確認タスクを登録します。完了通知が届かなくても GitHub API が完了を返した時点で該当ジョブの管理ラベル付きVMを削除します。実行中や待機中のジョブは削除しません。API障害や起動不能に備え、30分の自動削除を併用します。
 
-月間の起動回数制限は任意です。更新が成功した後、実行中・待機中のジョブがない状態で次を実行してください。
+月間の起動回数制限は必須です。更新が成功した後、実行中・待機中のジョブがない状態で次を実行してください。
 
 ~~~bash
 export MONTHLY_STARTS=20
