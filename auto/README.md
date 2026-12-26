@@ -32,6 +32,22 @@ bash auto/deploy.sh
 
 API、サービスアカウント、IAM、Secret Manager、Cloud Tasks、Cloud Run を設定します。ソースビルドに送るファイルは Dockerfile、service.mjs、boot.sh のみです。既存鍵は再配備時に上書きしません。ランナー起動は毎回無効で配備されます。ビルド、イメージ保管、秘密情報、ログ、HTTPリクエストなどに料金が生じ得ます。
 
+## 新規プロジェクトへの一括配備
+
+上記の deploy.sh を実行する代わりに、信頼できる非公開リポジトリ1件なら、次の手順でコントローラ・月間台帳・予算監視を順に設定できます。PROJECT、APP_ID、PEM、HOOK_FILE、TARGET、STOP_AT を上記のとおり設定し、Guard と Runner は別プロジェクトにします。実際の予算通知まで時間がかかるため、期限には余裕を持たせてください。
+
+~~~bash
+export GUARD=your-guard-project
+export MONTHLY_STARTS=20 LIMIT_JPY=900 MAX_RUNNERS=2
+chmod 600 "$PEM" "$HOOK_FILE"
+python3 auto/provision.py
+python3 auto/provision.py --apply "$PROJECT" --link-from-guard
+~~~
+
+引数なしではプロジェクト、請求リンク、GitHub App とインストール権限を読み取ります。--apply は専用プロジェクトの ID を照合し、--link-from-guard は未接続の場合に同じ請求先を使用します。他の請求先には切り替えません。課金を接続するとビルドなどの費用が発生し得ます。エラー時は後続の処理を中断し、課金リンクを含む作成済みの設定は残します。原因を解消して同じコマンドを再実行してください。ビルドには専用の sarm-build アカウントを使用します。
+
+完了後も新規VM作成は無効です。旧プロジェクトの削除や Webhook の書き換えは行いません。下記の月額運用の準備は一括配備に含まれます。移行時は GitHub の既存の配信設定を確認し、同じフックの送信先と署名鍵を変更してください。古い配信先を残して新たに登録すると二重配信になります。
+
 ## 月額運用の準備
 
 既定の自動起動VMは e2-standard-2 です。必要な場合だけ配備時に RUNNER_TYPE=e2-standard-4 を指定します。単発版 runner.py は以下の制限を経由しないため、同じ環境では使わないでください。
@@ -84,7 +100,7 @@ gcloud run services update sarm --project="$PROJECT" --region=us-central1 --upda
 
 ## テスト
 
-python3 -m unittest test_runner auto.test_guard と Node.js 24 で node --test auto/test.mjs を実行します。外部APIはモックで検証します。
+python3 -m unittest test_runner auto.test_guard auto.test_provision と Node.js 24 で node --test auto/test.mjs を実行します。外部APIはモックで検証します。
 
 ## リポジトリ単位の Webhook を使用する場合
 

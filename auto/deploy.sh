@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+set +x
 umask 077
 cd "$(dirname "$0")"
 : "${PROJECT:?Set PROJECT}" "${TARGET:?Set TARGET}" "${APP_ID:?Set APP_ID}"
@@ -23,7 +24,13 @@ gc() { gcloud "$@" --project="$PROJECT" --quiet; }
 sa="sarm-control@$PROJECT.iam.gserviceaccount.com"
 member="serviceAccount:$sa"
 gc services enable compute.googleapis.com run.googleapis.com cloudtasks.googleapis.com \
-  secretmanager.googleapis.com cloudbuild.googleapis.com artifactregistry.googleapis.com iam.googleapis.com
+  secretmanager.googleapis.com cloudbuild.googleapis.com artifactregistry.googleapis.com iam.googleapis.com storage.googleapis.com
+# Keep source builds separate from the controller and from the default Compute identity.
+builder="sarm-build@$PROJECT.iam.gserviceaccount.com"
+gc iam service-accounts describe "$builder" >/dev/null 2>&1 ||
+  gc iam service-accounts create sarm-build --display-name="Runner controller build"
+gc projects add-iam-policy-binding "$PROJECT" --member="serviceAccount:$builder" \
+  --role=roles/run.builder --condition=None >/dev/null
 gc iam service-accounts describe "$sa" >/dev/null 2>&1 ||
   gc iam service-accounts create sarm-control --display-name="Ephemeral CI controller"
 perms=compute.instances.create,compute.instances.get,compute.instances.list,compute.instances.delete,compute.instances.setMetadata,compute.instances.setLabels,compute.disks.create,compute.disks.setLabels,compute.subnetworks.use,compute.subnetworks.useExternalIp
@@ -54,6 +61,7 @@ secret sarm-app "$PEM"
 mkdir "$tmp/source"
 cp Dockerfile service.mjs ../boot.sh "$tmp/source/"
 gc run deploy sarm --source="$tmp/source" --region="$REGION" --service-account="$sa" \
+  --build-service-account="projects/$PROJECT/serviceAccounts/$builder" \
   --allow-unauthenticated --min-instances=0 --max-instances=1 --concurrency=8 --timeout=120 \
   --update-env-vars="PROJECT=$PROJECT,RUNNER_TYPE=$RUNNER_TYPE,REGION=$REGION,ZONE=$ZONE,APP_ID=$APP_ID,TARGET=$TARGET,MAX_RUNNERS=${MAX_RUNNERS:-1},STOP_AT=$STOP_AT,ENABLED=false" \
   --update-secrets="/keys/app.pem=sarm-app:latest,HOOK_KEY=sarm-hook:latest,TASK_KEY=sarm-task:latest"

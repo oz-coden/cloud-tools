@@ -21,12 +21,15 @@ account=$(gcloud billing projects describe "$PROJECT" --format='value(billingAcc
 account=${account##*/}
 bucket="sarm-guard-$number"
 topic="sarm-cost-$number"
+trigger="sarm-trigger@$GUARD.iam.gserviceaccount.com"
 sa="sarm-budget@$GUARD.iam.gserviceaccount.com"
 gc services enable cloudfunctions.googleapis.com run.googleapis.com cloudbuild.googleapis.com \
   eventarc.googleapis.com pubsub.googleapis.com artifactregistry.googleapis.com \
   billingbudgets.googleapis.com iam.googleapis.com storage.googleapis.com
 gc iam service-accounts describe "$sa" >/dev/null 2>&1 ||
   gc iam service-accounts create sarm-budget --display-name='Runner budget notifications'
+gc iam service-accounts describe "$trigger" >/dev/null 2>&1 ||
+  gc iam service-accounts create sarm-trigger --display-name="Runner budget trigger"
 gc storage buckets describe "gs://$bucket" >/dev/null 2>&1 ||
   gc storage buckets create "gs://$bucket" --location=us-central1 --uniform-bucket-level-access --public-access-prevention
 [[ $(gc storage buckets describe "gs://$bucket" --raw --format='value(projectNumber)') == "$owner" ]]
@@ -64,7 +67,9 @@ trap 'rm -rf "$tmp"' EXIT
 cp guard/main.py guard/requirements.txt "$tmp/"
 gc functions deploy "sarm-budget-$number" --gen2 --region=us-central1 --runtime=python312 \
   --source="$tmp" --entry-point=receive --trigger-topic="$topic" --service-account="$sa" \
-  --max-instances=1 --no-allow-unauthenticated --retry \
+  --max-instances=1 --trigger-service-account="$trigger" --retry \
   --set-env-vars="ACCOUNT=$account,BUDGET_ID=$id,GUARD_BUCKET=$bucket,LIMIT_JPY=$LIMIT_JPY"
+gc run services add-iam-policy-binding "sarm-budget-$number" --region=us-central1 \
+  --member="serviceAccount:$trigger" --role=roles/run.invoker >/dev/null
 controller update sarm --update-env-vars="GUARD_BUCKET=$bucket,BUDGET_ID=$id,ENABLED=false"
 echo "Provisioning disabled. Wait for a real notification under gs://$bucket/$id/"
