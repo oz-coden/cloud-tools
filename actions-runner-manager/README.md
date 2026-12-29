@@ -22,7 +22,7 @@ cd actions-runner-manager
 
 Python 3.10 以降、GitHub CLI、Google Cloud CLI を使用します。実行時の追加 Python パッケージはありません。
 
-1. 専用の非公開リポジトリに、このリポジトリ直下の runner-pilot.yml を .github/workflows/runner-pilot.yml として配置し、既定ブランチに反映します。サンプルはリポジトリをチェックアウトせず、OSとCPUを確認します。
+1. 専用の非公開リポジトリに、[runner-pilot.yml](runner-pilot.yml) を `.github/workflows/runner-pilot.yml` として配置し、既定ブランチに反映します。サンプルはリポジトリをチェックアウトせず、OSとCPUを確認します。
 2. gh auth login で github.com に認証します。対象リポジトリの管理権限、Actions の読み取り、Contents の読み取り、Administration の書き込みが必要です。組織ポリシーでリポジトリ単位のランナー登録が許可されていることも確認してください。
 3. 請求を有効化した専用GCPプロジェクトで Compute Engine API を有効にします。認証済みの gcloud に請求リンクの参照、VM・ディスクの作成と削除、ネットワーク利用の権限が必要です。既定ネットワーク、外向き通信、外部IPv4を使用します。新しい受信許可ルールは不要です。既存の受信許可と内部ネットワークへの到達範囲を確認してください。
 

@@ -10,8 +10,8 @@ OCI と Google Cloud で仮想マシンの起動を自動化する、独立し�
 ## 使い方
 
 ```sh
-git clone https://github.com/oz-coden/cloud-tools.git
-cd cloud-tools
+git clone https://github.com/oz-coden/cloud-tools.git "$HOME/cloud-tools"
+cd "$HOME/cloud-tools"
 ```
 
 使いたいツールのディレクトリに移動し、各 README に沿って設定します。クラウドの認証情報や設定ファイルは共有しません。仮想マシンの作成やサービスのデプロイには料金が発生する場合があります。
