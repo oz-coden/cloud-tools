@@ -76,3 +76,33 @@ class Watch(unittest.TestCase):
                                  "display-name": "old"}, [{"display-name": "new", "id": "test"}]]
         self.assertEqual(w.run("image"), 0)
         self.assertFalse(w.STATE.exists())
+
+    def test_duplicate_dry_run_does_not_launch(self):
+        Path("config.env").write_text(self.env + "\nDRY_RUN=0\n")
+        with self.assertRaisesRegex(ValueError, "DRY_RUN"):
+            w.run("run")
+        self.api.assert_not_called()
+
+    def test_invalid_dry_run_is_not_a_successful_check(self):
+        Path("config.env").write_text(self.env.replace("DRY_RUN=1", "DRY_RUN=false"))
+        with self.assertRaisesRegex(ValueError, "DRY_RUN"):
+            w.run("run")
+        self.api.assert_not_called()
+
+    def test_invalid_quota_data_blocks_creation(self):
+        for bad in ("NaN", -1, 0, None, True):
+            self.api.return_value = [dict(shape=w.SHAPE, **{
+                "display-name": "another", "lifecycle-state": "RUNNING",
+                "shape-config": {"ocpus": bad, "memory-in-gbs": 1}
+            })]
+            with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, "ocpus"):
+                w.run("run")
+            self.assertFalse(w.STATE.exists())
+        self.assertEqual(self.api.call_count, 5)
+
+    def test_unknown_error_cannot_trigger_repeated_launch(self):
+        self.api.side_effect = [[], w.ApiError('{"code":"Unknown"}')]
+        self.assertEqual(w.run("run"), 1)
+        self.assertEqual(w.run("run"), 1)
+        self.assertEqual(self.api.call_count, 2)
+        self.send.assert_not_called()

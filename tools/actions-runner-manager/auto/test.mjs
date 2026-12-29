@@ -26,17 +26,17 @@ test('ignore other repositories and workflow events',()=>{
   assert(!select({...event,action:'waiting'},repo.full_name))
   assert(!select({...event,repository:{...repo,private:false}},repo.full_name))
 })
-async function trial({j=job,r=run,task=t,active=[],vm=null,on=true,limit=1,guard}={}) {
+async function trial({j=job,r=run,task=t,active=[],inventory,vm=null,on=true,limit=1,guard,tip=()=>'abc'}={}) {
   const writes=[]
   const gh=async (p,method)=>{
     if(method==='POST') {writes.push('jit'); return {encoded_jit_config:'test'}}
     if(!p) return repo
-    if(p.includes('/commits')) return {sha:'abc'}
+    if(p.includes('/commits')) return {sha:tip()}
     return p.includes('/runs') ? r : j
   }
   const gce=async(p,m,body)=>{
     if(m==='POST'||m==='DELETE') writes.push(body||m)
-    return p.includes('?')?{items:active}:vm
+    return p.startsWith('/instances?') ? inventory ?? {kind:'compute#instanceList',items:active} : vm
   }
   await processJob(task,gh,gce,async()=>'script',on,async name=>writes.push(name),limit,guard)
   return writes
@@ -192,4 +192,30 @@ test('unknown tasks and incomplete instance lists never provision',async()=>{
   assert.deepEqual(await trial({task:{...t,action:'unknown'}}),[])
   await assert.rejects(processJob(t,async path=>!path?repo:path.includes('commits')?{sha:'abc'}:
     path.includes('runs')?run:job,async()=>({nextPageToken:'more'}),async()=>'',true),/Incomplete/)
+})
+
+test('reject malformed inventories before reserving a slot or issuing JIT credentials',async()=>{
+  const empty={kind:'compute#instanceList'}
+  for (const inventory of [{}, {...empty,items:null}, {...empty,items:[{}]},
+    {...empty,items:[],warning:{code:'PARTIAL_SUCCESS'}}, {...empty,error:{}},
+    {...empty,items:[{name:'existing'}],warning:{code:'NO_RESULTS_ON_PAGE'}}]) {
+    let reserved = false
+    await assert.rejects(trial({inventory,limit:2,guard:async()=>{reserved=true;return true}}),
+      /Incomplete instance list/)
+    assert.equal(reserved,false)
+  }
+  const inventory={...empty,warning:{code:'NO_RESULTS_ON_PAGE'}}
+  assert.equal((await trial({inventory}))[0],'jit')
+})
+
+test('a job cancelled while checking the budget is not launched',async()=>{
+  const current={...job}
+  const guard=async()=>{current.status='completed';return true}
+  assert.deepEqual(await trial({j:current,guard}),[])
+})
+
+test('a new commit during the budget check invalidates the queued run',async()=>{
+  let head='abc'
+  const guard=async()=>{head='def';return true}
+  assert.deepEqual(await trial({tip:()=>head,guard}),[])
 })

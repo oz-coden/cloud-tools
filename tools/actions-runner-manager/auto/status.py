@@ -9,6 +9,11 @@ import subprocess
 from urllib.parse import urlencode
 from zoneinfo import ZoneInfo
 
+if __package__:
+    from .deadline import deadline
+else:
+    from deadline import deadline
+
 
 @dataclass(frozen=True)
 class Deployment:
@@ -60,8 +65,7 @@ def check(project, *, now=None, require_free_slot=True):
             or not re.fullmatch(r"[1-9][0-9]{0,2}",cfg.get("MONTHLY_STARTS",""))
             or not re.fullmatch(r"[a-zA-Z0-9-]+",cfg.get("BUDGET_ID",""))):
         raise SystemExit("Incomplete deployment")
-    if dt.datetime.fromisoformat(cfg["STOP_AT"].replace("Z","+00:00")) <= now+dt.timedelta(minutes=30):
-        raise SystemExit("Provisioning window closed")
+    deadline(cfg.get("STOP_AT"), now=now)
     period = now.astimezone(ZoneInfo("America/Los_Angeles")).strftime("%Y-%m")
     month = now.astimezone(ZoneInfo("Asia/Tokyo")).strftime("%Y-%m")
     token = read("auth", "print-access-token", "--project="+project).strip()

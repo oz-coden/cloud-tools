@@ -1,3 +1,4 @@
+import datetime as dt
 import json
 import unittest
 from unittest.mock import patch
@@ -46,10 +47,22 @@ class ProvisionTests(unittest.TestCase):
 
     def test_bad_config_does_not_link(self):
         for override in (dict(GUARD=self.project),dict(STOP_AT="2023-01-01T00:00:00Z"),
+                         dict(STOP_AT="2099-01-01 12:00:00+00:00"),
+                         dict(STOP_AT="2099-01-01T12:00:00"),
                          dict(MAX_RUNNERS="3"),dict(MONTHLY_STARTS="0")):
             with self.assertRaises(SystemExit):
                 p.provision(dict(self.cfg,**override),self.project,True)
         self.run.assert_not_called()
+        self.read.assert_not_called()
+
+    def test_exact_deadline_and_time_zone(self):
+        now = dt.datetime(2027, 1, 1, tzinfo=dt.timezone.utc)
+        for bad in (None, "2027-01-01T00:30:00Z", "2027-01-01T09:30:00+09:00",
+                    "2027-02-31T09:00:00Z", "2027-01-01T09:32:00+08:60"):
+            with self.subTest(bad=bad), self.assertRaisesRegex(SystemExit, "STOP_AT"):
+                p.deadline(bad, now=now)
+        self.assertEqual(p.deadline("2027-01-01T09:30:01+09:00", now=now),
+                         now + dt.timedelta(minutes=30, seconds=1))
 
     def test_retry_skips_link_and_stops_on_failed_stage(self):
         self.billing.side_effect=[self.linked,self.linked]

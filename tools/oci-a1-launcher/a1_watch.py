@@ -1,6 +1,7 @@
 """One scheduled OCI launch attempt. State belongs to a single target."""
 import argparse
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -30,7 +31,12 @@ def config():
         if not line.strip() or line.lstrip().startswith("#"):
             continue
         key, value = line.split("=", 1)
-        values[key.strip()] = value.strip().strip("'").strip('"')
+        key = key.strip()
+        if key in values:
+            raise ValueError(f"Duplicate setting: {key}")
+        values[key] = value.strip().strip("'").strip('"')
+    if values.get("DRY_RUN", "1") not in ("0", "1"):
+        raise ValueError("DRY_RUN must be 0 or 1")
     for key in ("COMPARTMENT_ID", "AVAILABILITY_DOMAIN", "SUBNET_ID", "IMAGE_ID",
                 "SSH_PUBLIC_KEY_FILE", "INSTANCE_NAME"):
         if not values.get("OCI_" + key) or "REPLACE_ME" in values["OCI_" + key]:
@@ -57,7 +63,7 @@ def notify(url, message):
     body = json.dumps({"content": message, "allowed_mentions": {"parse": []}}).encode()
     req = request.Request(url + "?wait=true", data=body,
                           headers={"Content-Type": "application/json",
-                                   "User-Agent": "oci-a1-watch/1"})
+                                   "User-Agent": "oci-a1-launcher/1"})
     with request.urlopen(req, timeout=15) as response:
         if response.status != 200:
             raise RuntimeError("Webhook")
@@ -77,7 +83,18 @@ def finish(state, url):
     return 0
 
 
-def attempt(c, state):
+def allocation(shape, field):
+    # Missing or non-finite usage must never look like spare capacity.
+    value = shape.get(field) if isinstance(shape, dict) else None
+    if isinstance(value, bool) or not isinstance(value, (float, int, str)):
+        raise ValueError(f"Invalid A1 {field}")
+    amount = float(value)
+    if not math.isfinite(amount) or amount <= 0:
+        raise ValueError(f"Invalid A1 {field}")
+    return amount
+
+
+def attempt(c):
     url = c.get("DISCORD_WEBHOOK_URL", "")
     name = c["OCI_INSTANCE_NAME"]
     compartment = c["OCI_COMPARTMENT_ID"]
@@ -88,6 +105,8 @@ def attempt(c, state):
     if not key.read_text().strip().startswith(("ssh-rsa ", "ssh-ed25519 ", "ecdsa-sha2-")):
         raise ValueError("public key")
     items = oci("compute", "instance", "list", "--compartment-id", compartment, "--all")
+    if not isinstance(items, list):
+        raise ValueError("Unexpected instance list")
     used_cpu = used_mem = 0
     for vm in items:
         if vm["lifecycle-state"] == "TERMINATED":
@@ -96,8 +115,8 @@ def attempt(c, state):
             log("Instance already exists: " + vm["lifecycle-state"])
             return 0
         if vm["shape"] == SHAPE:
-            used_cpu += float(vm["shape-config"]["ocpus"])
-            used_mem += float(vm["shape-config"]["memory-in-gbs"])
+            used_cpu += allocation(vm.get("shape-config"), "ocpus")
+            used_mem += allocation(vm.get("shape-config"), "memory-in-gbs")
     if used_cpu + cpu > 2 or used_mem + ram > 12:
         log("Compartment A1 limit guard triggered.")
         return 1
@@ -152,7 +171,7 @@ def run(mode):
     if time.time() < state.get("after", 0):
         return 0
     try:
-        return attempt(config(), state)
+        return attempt(config())
     except ApiError as exc:
         error = str(exc).lower()
         if "out of host capacity" in error or "outofhostcapacity" in error:
@@ -171,8 +190,9 @@ def run(mode):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--status", action="store_true")
-    parser.add_argument("--check-image", action="store_true")
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--status", action="store_true", help="Show local state without contacting OCI")
+    modes.add_argument("--check-image", action="store_true", help="Compare the configured image with OCI candidates")
     try:
         args = parser.parse_args()
         sys.exit(run("status" if args.status else "image" if args.check_image else "run"))
