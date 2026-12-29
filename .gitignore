@@ -8,3 +8,7 @@ __pycache__/
 *.p8
 *.pem.*
 .sarm-*
+
+config.env
+.watch*
+*.log

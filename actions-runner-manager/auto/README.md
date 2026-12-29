@@ -2,6 +2,8 @@
 
 Cloud Shell の常駐監視を使わず、GitHub Actions の Runner pilot を手動実行したときに VM を用意します。マネージャーの配備先は us-central1、VM は us-central1-a です。既存の単発版と同時には動かさないでください。
 
+以下のコマンドは [Actions Runner Manager](../README.md) のディレクトリで実行します。`cloud-tools` のルートからは `cd actions-runner-manager` で移動します。
+
 ## 仕組みと制限
 
 1. Cloud Run の /github で GitHub の署名を照合し、指定した非公開リポジトリの pilot ジョブを受け付けます。Cloud Tasks には識別子と時刻だけを渡します。別の鍵で /task を認証します。
