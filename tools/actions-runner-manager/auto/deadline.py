@@ -7,10 +7,11 @@ import re
 def deadline(value, *, now=None):
     # Accept the same absolute timestamps in preflight, deployment and status.
     if not isinstance(value, str) or not re.fullmatch(
-        r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])",
+        r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}(?::[0-9]{2})?"
+        r"(?:Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])",
         value,
     ):
-        raise SystemExit("Set STOP_AT with seconds and a time zone, e.g. YYYY-MM-DDTHH:MM:SSZ")
+        raise SystemExit("Set STOP_AT with a time zone, e.g. YYYY-MM-DDTHH:MM:SSZ")
     try:
         until = dt.datetime.fromisoformat(value.replace("Z", "+00:00")).astimezone(dt.timezone.utc)
     except (ValueError, OverflowError):

@@ -63,6 +63,10 @@ class ProvisionTests(unittest.TestCase):
                 p.deadline(bad, now=now)
         self.assertEqual(p.deadline("2027-01-01T09:30:01+09:00", now=now),
                          now + dt.timedelta(minutes=30, seconds=1))
+        for raw in ("2027-01-01T09:31+09:00", "2027-01-01T00:31Z"):
+            self.assertEqual(p.deadline(raw, now=now), now + dt.timedelta(minutes=31))
+        with self.assertRaisesRegex(SystemExit, "STOP_AT"):
+            p.deadline("2027-01-01T00:30Z", now=now)
 
     def test_retry_skips_link_and_stops_on_failed_stage(self):
         self.billing.side_effect=[self.linked,self.linked]
