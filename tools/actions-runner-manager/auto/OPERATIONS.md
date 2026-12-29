@@ -63,10 +63,28 @@ gcloud run services update sarm --project="$PROJECT" --region=us-central1 \
   --update-env-vars="ENABLED=false,MONTHLY_STARTS=${MONTHLY_STARTS:?}"
 ```
 
-## 設定と更新
+## コントローラの更新
+
+実行中・待機中のジョブがないときに行います。`PROJECT` にランナー専用のプロジェクト ID を設定し、現在の配信先と起動設定を確認します。
+
+```bash
+bash auto/upgrade.sh --check
+```
+
+事前確認だけではビルドも配備も行いません。対象リポジトリ、現在のリビジョン、`ENABLED` と `STOP_AT` を確認し、目的に合わせて次のどちらかを実行します。
+
+| コマンド | 更新後の新規 VM 起動 |
+| --- | --- |
+| `bash auto/upgrade.sh` | 無効にする。状態確認後に手動で再開 |
+| `bash auto/upgrade.sh --preserve-enabled` | 現在の有効・無効を維持する。すでに有効な場合は更新後もジョブを処理する |
+
+どちらも `sarm-build` で Dockerfile、service.mjs、boot.sh のみをビルドして配備します。ビルドとイメージの保管には料金が発生する場合があります。起動期限が残り 30 分以下の場合と、配信先が最新リビジョンに 100% 追従していない場合は更新前に停止します。
+
+`Verified live revision` は新しいリビジョンへの切り替えと環境変数・シークレット参照の照合が済んだことを示します。配備後の照合に失敗しても自動では元に戻りません。再試行前に Cloud Run の配信先と起動設定を確認してください。
+
+## 設定
 
 - **Discord 通知**を使う場合は `bash auto/discord.sh` で非表示の入力欄に Webhook URL を入力します。送信内容は開始通知とランナー名です。失敗してもジョブは続行します。`bash auto/discord.sh off` で連携を解除し、不要なシークレットのバージョンは別途無効にします。
-- **ソースの更新**には、ジョブがないときに `bash auto/upgrade.sh` を使います。期限、シークレット参照、並列数を維持して新規起動を無効にします。更新後は状態を確認してから再度有効化します。
 - **月間起動枠の変更**は起動を止め、`MONTHLY_STARTS` を設定して `bash auto/budget.sh` を実行します。すでに消費した枠は台帳に残ります。
 - **複数のリポジトリ**では `TARGET='owner/one;owner/two'` のように指定します。単一対象用の `provision.py` と `smoke.py` は使えません。請求先と権限を設定した専用環境で、初回設定と同じ環境変数を使い、`bash auto/deploy.sh && bash auto/budget.sh && bash auto/guard.sh` の順に配備します。App を各対象にインストールし、`configure_hook.py` の `--repo` には 1 件ずつ渡します。鍵、起動枠、ネットワークは共有です。
 - **App 単位の Webhook** を選ぶ場合は、リポジトリ側の配信を止めて App の設定で `Workflow job` を購読します。`configure_hook.py` は `--repository-hook` を外して使います。配信先と署名鍵は App の全インストールに影響します。
