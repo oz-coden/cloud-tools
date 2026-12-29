@@ -2,6 +2,8 @@
 
 Cloud Shell の常駐監視を使わず、GitHub Actions の Runner pilot を手動実行したときに VM を用意します。マネージャーの配備先は us-central1、VM は us-central1-a です。既存の単発版と同時には動かさないでください。
 
+以下のコマンドは [Actions Runner Manager](../README.md) のディレクトリで実行します。`cloud-tools` のルートからは `cd actions-runner-manager` で移動します。
+
 ## 仕組みと制限
 
 1. Cloud Run の /github で GitHub の署名を照合し、指定した非公開リポジトリの pilot ジョブを受け付けます。Cloud Tasks には識別子と時刻だけを渡します。別の鍵で /task を認証します。
@@ -11,13 +13,13 @@ Cloud Shell の常駐監視を使わず、GitHub Actions の Runner pilot を手
 
 ## 初回準備
 
-対象リポジトリには親ディレクトリの runner-pilot.yml を配置します。全ワークフローと書き込み者を信頼できる非公開リポジトリだけで使ってください。ランナーラベルはアクセス制御の境界ではありません。
+対象リポジトリには[runner-pilot.yml](../runner-pilot.yml) を `.github/workflows/runner-pilot.yml` として配置します。全ワークフローと書き込み者を信頼できる非公開リポジトリだけで使ってください。ランナーラベルはアクセス制御の境界ではありません。
 
 [GitHub App 作成画面](https://github.com/settings/apps/new) で所有者専用の新しい App を作ります。Homepage URL は管理ツールのリポジトリURLを指定できます。Webhook はいったん無効にします。Repository permissions は Actions と Contents を Read-only、Administration を Read and write にします。Metadata は自動付与です。OAuth コールバックは不要です。App ID を控え、秘密鍵を生成し、対象の1リポジトリだけにインストールします。
 
 GCP の専用プロジェクトを使用してください。VM作成・削除・メタデータ操作を含むカスタムロールをプロジェクト単位で付与します。機密性の高い既存VMとは分離してください。既定ネットワーク、外向きHTTPSと外部IPが必要です。デプロイにはAPI有効化、IAM変更、Cloud Runソースビルド、公開エンドポイント作成等の権限が必要です。ビルド用アカウントには Cloud Run Builder 相当の権限が必要です。既存の sarm 関連リソースがあるプロジェクトでは名前の衝突を確認してください。
 
-Cloud Shell に秘密鍵をアップロードし、リポジトリ外の場所を指定します。シェルのトレースは無効にしてください。作業はリポジトリのルートで行います。
+Cloud Shell に秘密鍵をアップロードし、リポジトリ外の場所を指定します。シェルのトレースは無効にしてください。
 
 ~~~bash
 export PROJECT=your-project-id TARGET=owner/private-repository
@@ -153,7 +155,7 @@ python3 auto/configure_hook.py --repository-hook --migrate-from "$OLD_PROJECT" \
 
 ## Node.js の並列チェック
 
-信頼する非公開 npm プロジェクトだけで使用します。既定ブランチの .github/workflows/runner-check.yml にルートの runner-check.yml を配置します。npm ci と npm run check が実際に動きます。依存関係を含む任意のビルドコードがVMにアクセスできる点に注意してください。外部PRには使わないでください。
+信頼する非公開 npm プロジェクトだけで使用します。[runner-check.yml](../runner-check.yml) を対象リポジトリの既定ブランチに `.github/workflows/runner-check.yml` として配置します。npm ci と npm run check が実際に動きます。依存関係を含む任意のビルドコードがVMにアクセスできる点に注意してください。外部PRには使わないでください。
 
 既存の単一リポジトリ版は、実行中のジョブがないときに PROJECT を指定して bash auto/upgrade.sh で更新できます。期限、秘密参照、並列数は維持し、新規起動は無効になります。月間台帳と予算通知を確認してから再度有効化してください。対象の Actions から Runner check を既定ブランチで1回手動実行します。Node 24 と26で個別のラベルと別のVMが使用されます。最大稼働時間は各30分です。待機ジョブが多い場合は再試行切れが起こり得ます。終了後は両VMとディスクの削除を確認してください。
 
