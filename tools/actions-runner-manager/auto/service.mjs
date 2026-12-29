@@ -47,7 +47,7 @@ async function request(url, token, method = 'GET', body, extra = []) {
   const response = await fetch(url, {
     method, redirect: 'error', signal: AbortSignal.timeout(12000),
     headers: {authorization: 'Bearer ' + token, 'content-type': 'application/json',
-      'user-agent': 'self-actions-runner-manager'},
+      'user-agent': 'actions-runner-manager'},
     body: body === undefined ? undefined : JSON.stringify(body)
   })
   if (extra.includes(response.status)) return null
@@ -93,7 +93,7 @@ export function machine(name, zone, config, script, type=env.RUNNER_TYPE ?? 'e2-
 
 async function startup() {
   const release = await fetch('https://api.github.com/repos/actions/runner/releases/latest',
-    {headers:{'user-agent':'self-actions-runner-manager'},signal:AbortSignal.timeout(10000)})
+    {headers:{'user-agent':'actions-runner-manager'},signal:AbortSignal.timeout(10000)})
   if (!release.ok) throw Error('Runner release unavailable')
   const asset = (await release.json()).assets.find(a =>
     /^https:\/\/github\.com\/actions\/runner\/releases\/download\/v[0-9.]+\/actions-runner-linux-x64-[0-9.]+\.tar\.gz$/.test(a.browser_download_url)
@@ -165,6 +165,22 @@ export async function reserve(token, bucket, cap, name, now=Date.now(), api=requ
   return false
 }
 
+async function activeRunners(gce) {
+  const params = new URLSearchParams({
+    filter: 'labels.purpose = sarm-auto',
+    fields: 'kind,items(name),nextPageToken,warning(code)'
+  })
+  const result = await gce('/instances?' + params)
+  // Empty pages may omit items. Never infer capacity from an incomplete list.
+  const rows = result?.items === undefined ? [] : result.items
+  if (result?.kind !== 'compute#instanceList' || result.error || result.nextPageToken ||
+      !Array.isArray(rows) || rows.some(vm => typeof vm?.name !== 'string' || !vm.name) ||
+      (result.warning !== undefined && (result.warning?.code !== 'NO_RESULTS_ON_PAGE' || rows.length))) {
+    throw Error('Incomplete instance list')
+  }
+  return rows
+}
+
 export async function processJob(t, gh, gce, getScript, enabled, notify=notifyStart, limit=1, guard=async()=>true) {
   const name = 'sarm-auto-' + t.repoId + '-' + t.jobId
   const path = '/instances/' + name
@@ -186,15 +202,18 @@ export async function processJob(t, gh, gce, getScript, enabled, notify=notifySt
   const [repo,run] = await Promise.all([gh(''), gh('/actions/runs/' + t.runId)])
   const head = await gh('/commits/' + encodeURIComponent(repo.default_branch))
   if (!allowed(t,repo,run,job,head.sha)) return 'rejected'
-  const active = await gce('/instances?filter=' + encodeURIComponent('labels.purpose = sarm-auto'))
-  if (active.nextPageToken || active.warning && active.warning.code !== 'NO_RESULTS_ON_PAGE')
-    throw Error('Incomplete instance list')
-  if (active.items?.some(vm => vm.name === name)) return 'duplicate'
-  if (![1,2].includes(limit) || (active.items?.length ?? 0) >= limit) throw Error('Runner slot busy')
+  const active = await activeRunners(gce)
+  if (active.some(vm => vm.name === name)) return 'duplicate'
+  if (![1,2].includes(limit) || active.length >= limit) throw Error('Runner slot busy')
   const script = await getScript()
   const current = await gh('/actions/jobs/' + t.jobId)
   if (!allowed(t,repo,run,current,head.sha)) return 'skipped'
   if (!await guard(name)) return 'launch-limit'
+  // The budget check and delayed task creation can outlast a queued job.
+  const [latest, tip] = await Promise.all([
+    gh('/actions/jobs/' + t.jobId), gh('/commits/' + encodeURIComponent(repo.default_branch))
+  ])
+  if (!allowed(t,repo,run,latest,tip.sha)) return 'skipped'
   const jit = await gh('/actions/runners/generate-jitconfig','POST',{
     name,runner_group_id:1,work_folder:'_work',labels:['self-hosted','linux','x64',policy(job,run).label]})
   await gce('/instances','POST',machine(name,env.ZONE,jit.encoded_jit_config,script))

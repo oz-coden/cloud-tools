@@ -1,6 +1,5 @@
 """Stage one trusted private repository on a new Runner project, without activating it."""
 import argparse
-import datetime as dt
 import json
 import os
 from pathlib import Path
@@ -11,8 +10,10 @@ import time
 
 if __package__:
     from .configure_hook import request, token
+    from .deadline import deadline
 else:
     from configure_hook import request, token
+    from deadline import deadline
 
 ROOT = Path(__file__).resolve().parent
 
@@ -35,7 +36,7 @@ def verify_app(cfg):
     require(re.fullmatch(b"[a-f0-9]{64}", secret.read_bytes()), "Unexpected hook file format")
     app_id = int(cfg["APP_ID"])
     headers = {"Authorization": "Bearer " + token(app_id, key),
-               "User-Agent": "self-actions-runner-manager", "Accept": "application/vnd.github+json"}
+               "User-Agent": "actions-runner-manager", "Accept": "application/vnd.github+json"}
     app = request("api.github.com", "/app", headers)
     require(app["id"] == app_id, "Wrong GitHub App")
     install = request("api.github.com", "/repos/" + cfg["TARGET"] + "/installation", headers)
@@ -61,12 +62,7 @@ def plan(cfg):
             and re.fullmatch(r"[1-9][0-9]*",cfg["LIMIT_JPY"])
             and cfg["MAX_RUNNERS"] in ("1","2")
             and cfg["RUNNER_TYPE"] in ("e2-standard-2","e2-standard-4"), "Invalid Runner limits")
-    try:
-        until = dt.datetime.fromisoformat(cfg["STOP_AT"].replace("Z","+00:00"))
-        require(until.tzinfo is not None and until > dt.datetime.now(dt.timezone.utc)+dt.timedelta(minutes=30),
-                "Set STOP_AT at least 30 minutes ahead, including a time zone")
-    except ValueError:
-        raise SystemExit("Invalid STOP_AT")
+    deadline(cfg["STOP_AT"])
     for p in (project,guard):
         meta = json.loads(read("projects","describe",p,"--format=json"))
         require(meta.get("projectId")==p and meta.get("lifecycleState",meta.get("state"))=="ACTIVE", "Inactive project")

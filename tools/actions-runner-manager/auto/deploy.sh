@@ -14,8 +14,8 @@ IFS=';' read -ra targets <<< "$TARGET"
 for item in "${targets[@]}"; do
   [[ $item =~ ^[a-zA-Z0-9-]+/[a-zA-Z0-9_.-]+$ ]]
 done
-[[ $PROJECT =~ ^[a-z][a-z0-9-]+$ && $STOP_AT =~ ^[0-9T:+Z-]+$ ]]
-[[ $(date -d "$STOP_AT" +%s) -gt $(($(date +%s)+1800)) ]]
+[[ $PROJECT =~ ^[a-z][a-z0-9-]{4,28}[a-z0-9]$ ]]
+STOP_AT=$(python3 deadline.py)
 openssl rsa -in "$PEM" -check -noout >/dev/null
 [[ $(wc -c < "$HOOK_FILE") == 64 && $(cat "$HOOK_FILE") =~ ^[a-f0-9]{64}$ ]]
 tmp=$(mktemp -d)

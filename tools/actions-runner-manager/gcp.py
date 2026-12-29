@@ -42,6 +42,7 @@ class ComputeEngine:
                          '--machine-type=e2-standard-4', '--image-project=ubuntu-os-cloud',
                          '--image-family=ubuntu-2404-lts-amd64', '--boot-disk-size=30GB',
                          '--boot-disk-auto-delete', '--no-service-account', '--no-scopes',
+                         '--metadata=block-project-ssh-keys=TRUE',
                          '--no-restart-on-failure', '--max-run-duration=30m',
                          '--instance-termination-action=DELETE', '--labels=purpose=sarm-pilot',
                          f'--metadata-from-file=startup-script={script},jit={jit}')

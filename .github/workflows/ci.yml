@@ -10,12 +10,12 @@ permissions:
 
 jobs:
   oci:
-    name: OCI A1 launcher
+    name: OCI A1 Launcher
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     defaults:
       run:
-        working-directory: oci-a1-launcher
+        working-directory: tools/oci-a1-launcher
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -25,12 +25,12 @@ jobs:
       - run: bash run.sh --status
 
   runner:
-    name: Actions runner manager
+    name: Actions Runner Manager
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     defaults:
       run:
-        working-directory: actions-runner-manager
+        working-directory: tools/actions-runner-manager
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -39,10 +39,6 @@ jobs:
         with:
           node-version: 24
           package-manager-cache: false
-      - name: Check shell syntax
-        run: |
-          for script in *.sh auto/*.sh; do
-            bash -n "$script"
-          done
-      - run: python3 -m unittest -v test_runner auto.test_guard auto.test_provision auto.test_hook auto.test_smoke
+      - run: shellcheck *.sh auto/*.sh
+      - run: python3 -m unittest discover -v
       - run: node --test auto/test.mjs

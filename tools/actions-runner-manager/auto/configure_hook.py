@@ -141,7 +141,7 @@ def configure(args):
     if not re.fullmatch(b"[0-9a-f]{64}", secret):
         raise SystemExit("Unexpected secret format")
     headers = {"Authorization": "Bearer " + token(args.app_id, args.key),
-               "User-Agent": "self-actions-runner-manager", "Content-Type": "application/json",
+               "User-Agent": "actions-runner-manager", "Content-Type": "application/json",
                "Accept": "application/vnd.github+json"}
     app = request("api.github.com", "/app", headers)
     if app["id"] != args.app_id or app["slug"] != args.slug:

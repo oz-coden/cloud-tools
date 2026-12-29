@@ -54,6 +54,7 @@ class RunnerTests(unittest.TestCase):
         vm.create('test', 'dummy-config', 'script')
         args = vm.command.call_args.args
         for flag in ['--instance-termination-action=DELETE', '--max-run-duration=30m',
-                     '--no-service-account', '--boot-disk-auto-delete']:
+                     '--no-service-account', '--boot-disk-auto-delete',
+                     '--metadata=block-project-ssh-keys=TRUE']:
             self.assertIn(flag, args)
         self.assertNotIn('dummy-config', str(args))
